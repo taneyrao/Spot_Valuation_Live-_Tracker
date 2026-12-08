@@ -1,0 +1,6 @@
+{
+  "name": "Spot Valuation Tracker",
+  "description": "Full-stack Spot Valuation Tracker with Express API server, Google Apps Script sheet bridge, Firebase authentication, and role-based access control.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,256 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { NextFunction, Request, Response } from 'express';
+import { getApp, getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import {
+  BridgeError,
+  fetchBridgeRows,
+  fetchBridgeUsers,
+} from './bridge.ts';
+import { MANAGED_ROLE_SET } from './types.ts';
+import type { AuthenticatedUser, UserRole } from './types.ts';
+
+declare global {
+  namespace Express {
+    interface Request {
+      user?: AuthenticatedUser;
+    }
+  }
+}
+
+interface FirebaseAppletConfig {
+  projectId?: string;
+}
+
+let cachedProjectId: string | null | undefined;
+
+export function getFirebaseProjectId(): string | null {
+  if (cachedProjectId !== undefined) {
+    return cachedProjectId;
+  }
+
+  try {
+    const configPath = path.resolve(
+      process.cwd(),
+      'firebase-applet-config.json',
+    );
+    if (!fs.existsSync(configPath)) {
+      cachedProjectId = null;
+      return null;
+    }
+    const raw = JSON.parse(
+      fs.readFileSync(configPath, 'utf8'),
+    ) as FirebaseAppletConfig;
+    const projectId =
+      typeof raw.projectId === 'string' ? raw.projectId.trim() : '';
+    if (!projectId || projectId === 'remixed-project-id') {
+      cachedProjectId = null;
+      return null;
+    }
+    cachedProjectId = projectId;
+    return projectId;
+  } catch {
+    cachedProjectId = null;
+    return null;
+  }
+}
+
+export function isAuthConfigured(): boolean {
+  return getFirebaseProjectId() !== null;
+}
+
+function getFirebaseAdminAuth() {
+  const projectId = getFirebaseProjectId();
+  if (!projectId) {
+    throw new Error('Firebase projectId is not configured.');
+  }
+  const app = getApps().length ? getApp() : initializeApp({ projectId });
+  return getAuth(app);
+}
+
+export function isDemoMode(): boolean {
+  return (
+    process.env.DEMO_MODE === 'true' && process.env.NODE_ENV !== 'production'
+  );
+}
+
+function getAdminEmails(): Set<string> {
+  const raw = process.env.ADMIN_EMAILS ?? '';
+  const items = raw
+    .split(/[,;\s]+/)
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  return new Set(items);
+}
+
+export function getAllowedEmailDomain(): string {
+  return (process.env.ALLOWED_EMAIL_DOMAIN ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/^@/, '');
+}
+
+export function splitEmails(raw: unknown): string[] {
+  if (typeof raw !== 'string') {
+    return [];
+  }
+  return raw
+    .split(/[,;\s]+/)
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+async function resolveUserRole(email: string): Promise<UserRole> {
+  const adminEmails = getAdminEmails();
+  if (adminEmails.has(email)) {
+    return 'admin';
+  }
+
+  const users = await fetchBridgeUsers();
+  const matchedUser = users.find(
+    (u) => u.email.trim().toLowerCase() === email && u.active,
+  );
+  if (matchedUser && MANAGED_ROLE_SET.has(matchedUser.role)) {
+    return matchedUser.role;
+  }
+
+  const { rows } = await fetchBridgeRows();
+  const appearsInRow = rows.some((row) =>
+    splitEmails(row.email).includes(email),
+  );
+  if (appearsInRow) {
+    return 'faculty';
+  }
+
+  return 'none';
+}
+
+export async function requireAuth(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  if (isDemoMode()) {
+    req.user = {
+      email: 'demo-admin@example.edu',
+      name: 'Demo Admin',
+      role: 'admin',
+      emailVerified: true,
+      demoMode: true,
+    };
+    next();
+    return;
+  }
+
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    res.status(401).json({
+      ok: false,
+      error: 'UNAUTHORIZED',
+      message: 'Missing Authorization Bearer token.',
+    });
+    return;
+  }
+
+  const token = authHeader.slice('Bearer '.length).trim();
+  if (!token) {
+    res.status(401).json({
+      ok: false,
+      error: 'UNAUTHORIZED',
+      message: 'Empty Authorization Bearer token.',
+    });
+    return;
+  }
+
+  if (!isAuthConfigured()) {
+    res.status(503).json({
+      ok: false,
+      error: 'AUTH_NOT_CONFIGURED',
+      message: 'Firebase Authentication is not configured on the server.',
+    });
+    return;
+  }
+
+  let decoded;
+  try {
+    decoded = await getFirebaseAdminAuth().verifyIdToken(token);
+  } catch {
+    res.status(401).json({
+      ok: false,
+      error: 'INVALID_TOKEN',
+      message: 'Invalid or expired Firebase ID token.',
+    });
+    return;
+  }
+
+  const email = (decoded.email ?? '').trim().toLowerCase();
+  const emailVerified = Boolean(decoded.email_verified);
+
+  if (!email || !emailVerified) {
+    res.status(403).json({
+      ok: false,
+      error: 'EMAIL_NOT_VERIFIED',
+      message: 'A verified email address is required.',
+    });
+    return;
+  }
+
+  const adminEmails = getAdminEmails();
+  const isEnvAdmin = adminEmails.has(email);
+  const allowedDomain = getAllowedEmailDomain();
+
+  if (allowedDomain && !isEnvAdmin) {
+    const domain = email.split('@')[1] ?? '';
+    if (domain !== allowedDomain) {
+      res.status(403).json({
+        ok: false,
+        error: 'DOMAIN_NOT_ALLOWED',
+        message: 'Your email domain is not authorized for this application.',
+      });
+      return;
+    }
+  }
+
+  try {
+    const role = await resolveUserRole(email);
+    req.user = {
+      email,
+      name: typeof decoded.name === 'string' && decoded.name ? decoded.name : email,
+      role,
+      emailVerified,
+      demoMode: false,
+    };
+    next();
+  } catch (err) {
+    if (err instanceof BridgeError) {
+      res.status(err.statusCode).json({
+        ok: false,
+        error: err.code,
+        message: err.message,
+      });
+      return;
+    }
+    res.status(500).json({
+      ok: false,
+      error: 'ROLE_RESOLUTION_FAILED',
+      message: 'Failed to resolve user role.',
+    });
+  }
+}
+
+export function requireAdmin(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  if (!req.user || req.user.role !== 'admin') {
+    res.status(403).json({
+      ok: false,
+      error: 'FORBIDDEN',
+      message: 'Administrator access is required.',
+    });
+    return;
+  }
+  next();
+}
