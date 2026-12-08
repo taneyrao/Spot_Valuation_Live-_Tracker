@@ -125,7 +125,10 @@ export function createApiRouter(): express.Router {
     }
 
     try {
-      const data = isDemoMode() ? getDemoRows() : await fetchBridgeRows();
+      const bypassCache = req.query.fresh === '1';
+      const data = isDemoMode()
+        ? getDemoRows()
+        : await fetchBridgeRows({ bypassCache });
       const rows =
         user.role === 'faculty'
           ? data.rows

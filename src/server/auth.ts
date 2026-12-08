@@ -30,30 +30,38 @@ export function getFirebaseProjectId(): string | null {
     return cachedProjectId;
   }
 
-  try {
-    const configPath = path.resolve(
-      process.cwd(),
-      'firebase-applet-config.json',
-    );
-    if (!fs.existsSync(configPath)) {
-      cachedProjectId = null;
-      return null;
-    }
-    const raw = JSON.parse(
-      fs.readFileSync(configPath, 'utf8'),
-    ) as FirebaseAppletConfig;
-    const projectId =
-      typeof raw.projectId === 'string' ? raw.projectId.trim() : '';
-    if (!projectId || projectId === 'remixed-project-id') {
-      cachedProjectId = null;
-      return null;
-    }
-    cachedProjectId = projectId;
-    return projectId;
-  } catch {
-    cachedProjectId = null;
-    return null;
+  const envProjectId = (process.env.FIREBASE_PROJECT_ID ?? '').trim();
+  if (envProjectId && envProjectId !== 'remixed-project-id') {
+    cachedProjectId = envProjectId;
+    return envProjectId;
   }
+
+  const candidates = [
+    new URL('../../firebase-applet-config.json', import.meta.url),
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+  ];
+
+  for (const candidate of candidates) {
+    try {
+      if (!fs.existsSync(candidate)) {
+        continue;
+      }
+      const raw = JSON.parse(
+        fs.readFileSync(candidate, 'utf8'),
+      ) as FirebaseAppletConfig;
+      const projectId =
+        typeof raw.projectId === 'string' ? raw.projectId.trim() : '';
+      if (projectId && projectId !== 'remixed-project-id') {
+        cachedProjectId = projectId;
+        return projectId;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  cachedProjectId = null;
+  return null;
 }
 
 export function isAuthConfigured(): boolean {
@@ -76,10 +84,10 @@ export function isDemoMode(): boolean {
 }
 
 function getAdminEmails(): Set<string> {
-  const raw = process.env.ADMIN_EMAILS ?? '';
+  const raw = (process.env.ADMIN_EMAILS ?? '').trim();
   const items = raw
     .split(/[,;\s]+/)
-    .map((e) => e.trim().toLowerCase())
+    .map((e) => e.trim().replace(/^["'[\]]+|["'[\]]+$/g, '').toLowerCase())
     .filter(Boolean);
   return new Set(items);
 }
@@ -87,6 +95,7 @@ function getAdminEmails(): Set<string> {
 export function getAllowedEmailDomain(): string {
   return (process.env.ALLOWED_EMAIL_DOMAIN ?? '')
     .trim()
+    .replace(/^["']+|["']+$/g, '')
     .toLowerCase()
     .replace(/^@/, '');
 }

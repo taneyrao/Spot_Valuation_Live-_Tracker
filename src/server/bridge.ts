@@ -231,16 +231,26 @@ export async function fetchBridgeHealth(): Promise<BridgeHealthResult> {
   };
 }
 
-export async function fetchBridgeRows(): Promise<{
+export async function fetchBridgeRows(options?: {
+  bypassCache?: boolean;
+}): Promise<{
   rows: SheetRow[];
   generatedAt: string;
 }> {
   const now = Date.now();
-  if (rowsCache && now - rowsCache.fetchedAt < CACHE_TTL_MS) {
+  if (
+    !options?.bypassCache &&
+    rowsCache &&
+    now - rowsCache.fetchedAt < CACHE_TTL_MS
+  ) {
     return {
       rows: rowsCache.rows,
       generatedAt: rowsCache.generatedAt,
     };
+  }
+
+  if (options?.bypassCache) {
+    rowsCache = null;
   }
 
   if (!inFlightRows) {

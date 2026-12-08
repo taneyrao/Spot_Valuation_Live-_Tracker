@@ -1,0 +1,24 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "functions": {
+    "api/index.ts": {
+      "includeFiles": "firebase-applet-config.json"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index.ts?__path=$1"
+    },
+    {
+      "source": "/.well-known/assetlinks.json",
+      "destination": "/api/index.ts?__path=well-known/assetlinks.json"
+    },
+    {
+      "source": "/((?!api/|assets/|sw\\.js|workbox-|manifest\\.webmanifest|registerSW\\.js|icon\\.svg|apple-touch-icon\\.png|pwa-).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

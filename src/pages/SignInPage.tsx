@@ -1,6 +1,8 @@
 import { useState, type FormEvent } from 'react';
-import { Mail } from 'lucide-react';
+import { Mail, ShieldCheck } from 'lucide-react';
 import { CopyrightFooter } from '../components/CopyrightFooter';
+
+const EMAIL_LINK_UNAVAILABLE_KEY = 'svt_email_link_unavailable';
 
 interface SignInPageProps {
   onGoogleSignIn: () => Promise<void>;
@@ -8,6 +10,7 @@ interface SignInPageProps {
   needsEmailConfirmation: boolean;
   onCompleteEmailLink: (email: string) => Promise<void>;
   onCancelEmailLink: () => void;
+  onOpenAdminLogin?: () => void;
   notice: string | null;
 }
 
@@ -17,6 +20,7 @@ export function SignInPage({
   needsEmailConfirmation,
   onCompleteEmailLink,
   onCancelEmailLink,
+  onOpenAdminLogin,
   notice,
 }: SignInPageProps) {
   const [email, setEmail] = useState<string>('');
@@ -24,9 +28,18 @@ export function SignInPage({
   const [busyGoogle, setBusyGoogle] = useState<boolean>(false);
   const [busyEmail, setBusyEmail] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [infoNotice, setInfoNotice] = useState<string | null>(null);
+  const [emailLinkUnavailable, setEmailLinkUnavailable] = useState<boolean>(() => {
+    try {
+      return window.sessionStorage.getItem(EMAIL_LINK_UNAVAILABLE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
 
   const handleGoogle = async () => {
     setError(null);
+    setInfoNotice(null);
     setBusyGoogle(true);
     try {
       await onGoogleSignIn();
@@ -34,6 +47,14 @@ export function SignInPage({
       const code = (err as { code?: string })?.code ?? '';
       if (code === 'auth/popup-closed-by-user') {
         setError(null);
+      } else if (code === 'auth/popup-blocked') {
+        setError(
+          'Pop-up was blocked by your browser. Please allow pop-ups for this site and try Continue with Google again.',
+        );
+      } else if (code === 'auth/unauthorized-domain') {
+        setError(
+          'This domain is not yet authorized for Google sign-in in Firebase Authentication.',
+        );
       } else {
         setError(
           err instanceof Error ? err.message : 'Unable to sign in with Google.',
@@ -50,6 +71,7 @@ export function SignInPage({
     if (!trimmed) return;
 
     setError(null);
+    setInfoNotice(null);
     setBusyEmail(true);
     try {
       if (needsEmailConfirmation) {
@@ -60,9 +82,19 @@ export function SignInPage({
       }
     } catch (err) {
       const code = (err as { code?: string })?.code ?? '';
-      if (code === 'auth/operation-not-allowed') {
-        setError(
-          'Email-link sign-in is not enabled in Firebase Authentication yet. Use Continue with Google, or enable Email link (passwordless sign-in) under Firebase Console Authentication.',
+      if (
+        code === 'auth/operation-not-allowed' ||
+        code === 'auth/admin-restricted-operation'
+      ) {
+        setEmailLinkUnavailable(true);
+        try {
+          window.sessionStorage.setItem(EMAIL_LINK_UNAVAILABLE_KEY, '1');
+        } catch {
+          // Ignore storage error
+        }
+        setError(null);
+        setInfoNotice(
+          'Email-link sign-in is not enabled on this project. Please use Continue with Google above.',
         );
       } else {
         setError(
@@ -96,6 +128,15 @@ export function SignInPage({
             className="mt-5 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
           >
             {error ?? notice}
+          </div>
+        )}
+
+        {infoNotice && !error && (
+          <div
+            role="status"
+            className="mt-5 rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700"
+          >
+            {infoNotice}
           </div>
         )}
 
@@ -165,66 +206,83 @@ export function SignInPage({
               </button>
             </div>
 
-            <div className="my-6 flex items-center gap-3">
-              <div className="h-px flex-1 bg-slate-200" />
-              <span className="text-xs font-medium text-slate-400">or</span>
-              <div className="h-px flex-1 bg-slate-200" />
-            </div>
-
-            {linkSentTo ? (
-              <div className="rounded-md border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
-                <p className="font-medium">Sign-in link sent</p>
-                <p className="mt-1 text-emerald-800">
-                  Check <span className="font-mono">{linkSentTo}</span> and open
-                  the link to sign in.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLinkSentTo(null);
-                    setError(null);
-                  }}
-                  className="mt-3 text-xs font-medium text-emerald-900 underline underline-offset-4 hover:text-emerald-700"
-                >
-                  Use a different email address
-                </button>
-              </div>
-            ) : (
-              <form
-                onSubmit={(e) => void handleEmailSubmit(e)}
-                className="space-y-3"
-              >
-                <div>
-                  <label
-                    htmlFor="signin-email"
-                    className="block text-xs font-medium text-slate-700"
-                  >
-                    Institutional email
-                  </label>
-                  <input
-                    id="signin-email"
-                    type="email"
-                    required
-                    autoComplete="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="name@stvincentngp.edu.in"
-                    className="mt-1.5 block min-h-[44px] w-full rounded-md border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
-                  />
+            {!emailLinkUnavailable && (
+              <>
+                <div className="my-6 flex items-center gap-3">
+                  <div className="h-px flex-1 bg-slate-200" />
+                  <span className="text-xs font-medium text-slate-400">or</span>
+                  <div className="h-px flex-1 bg-slate-200" />
                 </div>
-                <button
-                  type="submit"
-                  disabled={busyGoogle || busyEmail}
-                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 whitespace-nowrap"
-                >
-                  <Mail className="h-4 w-4 text-slate-500" aria-hidden="true" />
-                  <span>
-                    {busyEmail ? 'Sending link…' : 'Email me a sign-in link'}
-                  </span>
-                </button>
-              </form>
+
+                {linkSentTo ? (
+                  <div className="rounded-md border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
+                    <p className="font-medium">Sign-in link sent</p>
+                    <p className="mt-1 text-emerald-800">
+                      Check <span className="font-mono">{linkSentTo}</span> and open
+                      the link to sign in.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLinkSentTo(null);
+                        setError(null);
+                      }}
+                      className="mt-3 text-xs font-medium text-emerald-900 underline underline-offset-4 hover:text-emerald-700"
+                    >
+                      Use a different email address
+                    </button>
+                  </div>
+                ) : (
+                  <form
+                    onSubmit={(e) => void handleEmailSubmit(e)}
+                    className="space-y-3"
+                  >
+                    <div>
+                      <label
+                        htmlFor="signin-email"
+                        className="block text-xs font-medium text-slate-700"
+                      >
+                        Institutional email
+                      </label>
+                      <input
+                        id="signin-email"
+                        type="email"
+                        required
+                        autoComplete="email"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="name@stvincentngp.edu.in"
+                        className="mt-1.5 block min-h-[44px] w-full rounded-md border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={busyGoogle || busyEmail}
+                      className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 whitespace-nowrap"
+                    >
+                      <Mail className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                      <span>
+                        {busyEmail ? 'Sending link…' : 'Email me a sign-in link'}
+                      </span>
+                    </button>
+                  </form>
+                )}
+              </>
             )}
           </>
+        )}
+
+        {onOpenAdminLogin && (
+          <div className="mt-6 border-t border-slate-100 pt-4 text-center">
+            <button
+              type="button"
+              onClick={onOpenAdminLogin}
+              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 text-xs font-medium text-[#1B365D] hover:underline underline-offset-4"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Admin Sign In</span>
+            </button>
+          </div>
         )}
       </div>
       <CopyrightFooter className="mt-6 w-full max-w-md border-t-0 py-2" />

@@ -37,6 +37,7 @@ import {
 } from './lib/swCache';
 import { AccessDeniedPage } from './pages/AccessDeniedPage';
 import { ActionsPage } from './pages/ActionsPage';
+import { AdminSignInPage } from './pages/AdminSignInPage';
 import { AuditPage } from './pages/AuditPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { FacultyPage } from './pages/FacultyPage';
@@ -47,6 +48,14 @@ import { TrackerPage } from './pages/TrackerPage';
 import { UsersPage } from './pages/UsersPage';
 
 const POLL_INTERVAL_MS = 20_000;
+
+function isAdminLoginPath(pathname: string): boolean {
+  const clean =
+    pathname.length > 1 && pathname.endsWith('/')
+      ? pathname.slice(0, -1)
+      : pathname;
+  return clean === '/admin-login' || clean === '/admin';
+}
 
 function tabFromPath(pathname: string): WorkspaceTab {
   const clean =
@@ -90,6 +99,9 @@ export default function App() {
   const [usingOfflineCache, setUsingOfflineCache] = useState<boolean>(false);
   const [updateToastVisible, setUpdateToastVisible] = useState<boolean>(false);
 
+  const [isAdminLoginRoute, setIsAdminLoginRoute] = useState<boolean>(() =>
+    isAdminLoginPath(window.location.pathname),
+  );
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(() =>
     tabFromPath(window.location.pathname),
   );
@@ -123,6 +135,7 @@ export default function App() {
   const etagRef = useRef<string | null>(null);
   const rowsRef = useRef<SheetRow[]>([]);
   const hasLoadedRowsRef = useRef<boolean>(false);
+  const hasDefaultedAdminTabRef = useRef<boolean>(false);
   const activeEditCellRef = useRef<{ rowId: string; field: string } | null>(
     null,
   );
@@ -142,6 +155,7 @@ export default function App() {
 
   useEffect(() => {
     const onPopState = () => {
+      setIsAdminLoginRoute(isAdminLoginPath(window.location.pathname));
       setActiveTab(tabFromPath(window.location.pathname));
     };
     window.addEventListener('popstate', onPopState);
@@ -171,8 +185,10 @@ export default function App() {
     setCompletingEmailLink(true);
     void completeEmailLinkSignIn(savedEmail)
       .then(() => {
-        window.history.replaceState({}, '', '/');
-        setActiveTab('tracker');
+        if (!isAdminLoginPath(window.location.pathname)) {
+          window.history.replaceState({}, '', '/');
+          setActiveTab('tracker');
+        }
       })
       .catch((err) => {
         setSignInNotice(
@@ -186,15 +202,25 @@ export default function App() {
       });
   }, []);
 
+  const prevSessionUidRef = useRef<string | null>(null);
+
   useEffect(() => {
     const unsubscribe = subscribeAuthState((user) => {
+      const nextUid = user?.uid ?? null;
+      if (prevSessionUidRef.current !== nextUid) {
+        prevSessionUidRef.current = nextUid;
+        etagRef.current = null;
+        hasLoadedRowsRef.current = false;
+        hasDefaultedAdminTabRef.current = false;
+        setRows([]);
+        setRowsGeneratedAt(null);
+        setRowsError(null);
+        setRemoteConflicts({});
+      }
       if (user?.uid) {
         const prevUid = getLastActiveUid();
         if (prevUid && prevUid !== user.uid) {
           void clearSwUserCache();
-          etagRef.current = null;
-          hasLoadedRowsRef.current = false;
-          setRows([]);
         }
         setLastActiveUid(user.uid);
       }
@@ -222,9 +248,12 @@ export default function App() {
     setRows([]);
     setUsingOfflineCache(false);
     hasLoadedRowsRef.current = false;
+    hasDefaultedAdminTabRef.current = false;
     etagRef.current = null;
     setSignInNotice('Your session has expired. Please sign in again.');
-    if (window.location.pathname !== '/') {
+    if (isAdminLoginPath(window.location.pathname)) {
+      setIsAdminLoginRoute(true);
+    } else if (window.location.pathname !== '/') {
       window.history.replaceState({}, '', '/');
       setActiveTab('tracker');
     }
@@ -293,6 +322,12 @@ export default function App() {
 
   useEffect(() => {
     if (!authReady || completingEmailLink) return;
+    if (!firebaseUser && import.meta.env.PROD) {
+      setMe(null);
+      setMeStatus(401);
+      setLoadingMe(false);
+      return;
+    }
     void refreshMe(firebaseUser);
   }, [authReady, completingEmailLink, firebaseUser, refreshMe]);
 
@@ -310,7 +345,12 @@ export default function App() {
       }
       setRowsError(null);
       try {
-        const res = await apiGet<RowsResponse>('/api/rows', {
+        const onlineNow = typeof navigator === 'undefined' ? true : navigator.onLine;
+        const useFresh =
+          onlineNow &&
+          (source === 'manual' || source === 'init' || Boolean(options?.ignoreEtag));
+        const rowsUrl = useFresh ? '/api/rows?fresh=1' : '/api/rows';
+        const res = await apiGet<RowsResponse>(rowsUrl, {
           ifNoneMatch: options?.ignoreEtag ? null : etagRef.current,
         });
 
@@ -397,13 +437,31 @@ export default function App() {
   );
 
   const userRole = me?.ok ? me.user?.role : undefined;
+  const userEmail = me?.ok ? me.user?.email : undefined;
   const canViewRows =
     Boolean(userRole) && userRole !== 'none' && meStatus === 200;
 
   useEffect(() => {
+    if (!isAdminLoginRoute || !me?.ok || !userRole) return;
+    if (userRole === 'admin') {
+      setIsAdminLoginRoute(false);
+      hasDefaultedAdminTabRef.current = true;
+      window.history.replaceState({}, '', '/dashboard');
+      setActiveTab('dashboard');
+    }
+  }, [isAdminLoginRoute, me?.ok, userRole]);
+
+  useEffect(() => {
     if (!canViewRows) return;
+    if (userRole === 'admin' && !hasDefaultedAdminTabRef.current) {
+      hasDefaultedAdminTabRef.current = true;
+      if (window.location.pathname === '/' || isAdminLoginPath(window.location.pathname)) {
+        window.history.replaceState({}, '', '/dashboard');
+        setActiveTab('dashboard');
+      }
+    }
     void fetchRows({ ignoreEtag: true, source: 'init' });
-  }, [canViewRows, fetchRows]);
+  }, [canViewRows, userRole, userEmail, fetchRows]);
 
   // 20-second polling with If-None-Match, paused while tab is hidden, immediate refresh on return
   const wasHiddenRef = useRef<boolean>(false);
@@ -478,7 +536,17 @@ export default function App() {
     if (window.location.pathname !== nextPath) {
       window.history.pushState({}, '', nextPath);
     }
+    setIsAdminLoginRoute(false);
     setActiveTab(tab);
+  }, []);
+
+  const navigateAuthRoute = useCallback((path: '/' | '/admin-login') => {
+    setSignInNotice(null);
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, '', path);
+    }
+    setIsAdminLoginRoute(path === '/admin-login');
+    setActiveTab('tracker');
   }, []);
 
   const applyLocalFieldUpdate = useCallback(
@@ -653,22 +721,29 @@ export default function App() {
     await sendEmailSignInLink(email);
   }, []);
 
-  const handleCompleteEmailLink = useCallback(async (email: string) => {
-    setSignInNotice(null);
-    await completeEmailLinkSignIn(email);
-    setNeedsEmailConfirmation(false);
-    window.history.replaceState({}, '', '/');
-    setActiveTab('tracker');
-  }, []);
+  const handleCompleteEmailLink = useCallback(
+    async (email: string) => {
+      setSignInNotice(null);
+      await completeEmailLinkSignIn(email);
+      setNeedsEmailConfirmation(false);
+      if (!isAdminLoginRoute) {
+        window.history.replaceState({}, '', '/');
+        setActiveTab('tracker');
+      }
+    },
+    [isAdminLoginRoute],
+  );
 
   const handleCancelEmailLink = useCallback(() => {
     clearSavedEmailForSignIn();
     setNeedsEmailConfirmation(false);
-    window.history.replaceState({}, '', '/');
+    const targetPath = isAdminLoginRoute ? '/admin-login' : '/';
+    window.history.replaceState({}, '', targetPath);
     setActiveTab('tracker');
-  }, []);
+  }, [isAdminLoginRoute]);
 
   const handleSignOut = useCallback(async () => {
+    const keepAdminLogin = isAdminLoginRoute;
     setSignInNotice(null);
     setMe(null);
     setMeStatus(null);
@@ -676,17 +751,23 @@ export default function App() {
     setUsingOfflineCache(false);
     setRemoteConflicts({});
     hasLoadedRowsRef.current = false;
+    hasDefaultedAdminTabRef.current = false;
     etagRef.current = null;
     await clearSwUserCache();
     await signOutUser();
-    window.history.replaceState({}, '', '/');
+    window.history.replaceState({}, '', keepAdminLogin ? '/admin-login' : '/');
+    setIsAdminLoginRoute(keepAdminLogin);
     setActiveTab('tracker');
-  }, []);
+  }, [isAdminLoginRoute]);
 
   const isDemoAdmin = Boolean(me?.ok && me.user?.demoMode);
   const isSignedIn = Boolean(firebaseUser);
 
-  if (!authReady || completingEmailLink || (loadingMe && !me)) {
+  if (
+    !authReady ||
+    completingEmailLink ||
+    (loadingMe && !me && (isSignedIn || !import.meta.env.PROD))
+  ) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 px-6">
         <p className="text-sm font-medium text-slate-600">
@@ -697,6 +778,19 @@ export default function App() {
   }
 
   if (!isDemoAdmin && (!isSignedIn || meStatus === 401)) {
+    if (isAdminLoginRoute) {
+      return (
+        <AdminSignInPage
+          onGoogleSignIn={handleGoogleSignIn}
+          onSendEmailLink={handleSendEmailLink}
+          needsEmailConfirmation={needsEmailConfirmation}
+          onCompleteEmailLink={handleCompleteEmailLink}
+          onCancelEmailLink={handleCancelEmailLink}
+          onBackToStandardLogin={() => navigateAuthRoute('/')}
+          notice={signInNotice}
+        />
+      );
+    }
     return (
       <SignInPage
         onGoogleSignIn={handleGoogleSignIn}
@@ -704,6 +798,7 @@ export default function App() {
         needsEmailConfirmation={needsEmailConfirmation}
         onCompleteEmailLink={handleCompleteEmailLink}
         onCancelEmailLink={handleCancelEmailLink}
+        onOpenAdminLogin={() => navigateAuthRoute('/admin-login')}
         notice={signInNotice}
       />
     );
@@ -721,6 +816,110 @@ export default function App() {
 
   const isNoRole = me?.ok && me.user?.role === 'none';
   const isAuthRejected = meStatus === 403;
+
+  if (isAdminLoginRoute && me?.ok && userRole && userRole !== 'admin') {
+    const signedInEmail = me.user?.email ?? firebaseUser?.email ?? '';
+    return (
+      <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900">
+        <header className="border-b border-slate-200 bg-[#1B365D] text-white">
+          <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-8 px-4 py-3.5 sm:px-6">
+            <span className="text-base font-semibold tracking-tight text-white whitespace-nowrap shrink-0">
+              Spot Valuation Tracker — Admin Login
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              className="min-h-[44px] md:min-h-[32px] rounded-md border border-white/25 bg-white/10 px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-white/20 whitespace-nowrap shrink-0"
+            >
+              Sign out
+            </button>
+          </div>
+        </header>
+        <main className="mx-auto flex-1 max-w-xl px-6 py-14">
+          <section className="overflow-hidden rounded-lg border border-amber-200 bg-white shadow-xs">
+            <div className="border-b border-amber-100 bg-amber-50 px-6 py-4">
+              <h1 className="text-lg font-semibold text-slate-900">
+                Admin Access Not Assigned
+              </h1>
+              <p className="mt-1 text-xs font-medium text-amber-900">
+                Server role resolved as:{' '}
+                <span className="font-mono uppercase">{userRole}</span>
+              </p>
+            </div>
+            <div className="p-6 text-sm leading-relaxed text-slate-700">
+              <p>
+                You signed in as{' '}
+                <span className="font-mono font-medium text-slate-900 break-all">
+                  {signedInEmail}
+                </span>
+                , which does not currently have administrator permissions on the
+                server.
+              </p>
+              <div className="mt-4 rounded-md border border-slate-200 bg-slate-50 p-4 text-xs leading-relaxed text-slate-700">
+                <p className="font-semibold text-slate-900">
+                  How to grant Admin access for this email:
+                </p>
+                <ol className="mt-2 list-decimal space-y-1.5 pl-4">
+                  <li>
+                    Open the AI Studio <span className="font-semibold">Secrets</span>{' '}
+                    panel and set{' '}
+                    <span className="font-mono font-semibold text-slate-900">
+                      ADMIN_EMAILS
+                    </span>{' '}
+                    to include{' '}
+                    <span className="font-mono text-slate-900">
+                      {signedInEmail || 'spotvaluationcentre@stvincentngp.edu.in'}
+                    </span>
+                    .
+                  </li>
+                  <li>
+                    If using the published Shared App URL, re-publish from{' '}
+                    <span className="font-semibold">Share / Deploy</span> after
+                    saving Secrets so the live server picks up the change.
+                  </li>
+                  <li>
+                    Alternatively, have an existing admin assign the{' '}
+                    <span className="font-mono">admin</span> role in{' '}
+                    <span className="font-semibold">App Users</span>.
+                  </li>
+                </ol>
+              </div>
+              <div className="mt-6 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => void refreshMe(firebaseUser)}
+                  className="min-h-[44px] md:min-h-0 rounded-md bg-[#1B365D] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#152a4a] whitespace-nowrap shrink-0"
+                >
+                  Retry Verification
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  className="min-h-[44px] md:min-h-0 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+                >
+                  Switch Account / Sign out
+                </button>
+                {userRole !== 'none' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsAdminLoginRoute(false);
+                      window.history.replaceState({}, '', '/');
+                      setActiveTab('tracker');
+                    }}
+                    className="min-h-[44px] md:min-h-0 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+                  >
+                    Continue to {userRole} view
+                  </button>
+                )}
+              </div>
+            </div>
+          </section>
+        </main>
+        <CopyrightFooter />
+      </div>
+    );
+  }
 
   if (isNoRole || isAuthRejected) {
     return (
@@ -755,7 +954,61 @@ export default function App() {
     );
   }
 
-  const role = userRole ?? 'faculty';
+  if (!me?.ok || !userRole) {
+    return (
+      <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900">
+        <header className="border-b border-slate-200 bg-white">
+          <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-8 px-4 py-3.5 sm:px-6">
+            <span className="text-base font-semibold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
+              Spot Valuation Tracker
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              className="min-h-[44px] md:min-h-0 rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              Sign out
+            </button>
+          </div>
+        </header>
+        <main className="mx-auto flex-1 max-w-xl px-6 py-16">
+          <section className="rounded-lg border border-red-200 bg-white p-8">
+            <h1 className="text-lg font-semibold text-slate-900">
+              Unable to Verify Account Role
+            </h1>
+            <p className="mt-2 text-sm leading-relaxed text-slate-700">
+              {me?.message ??
+                'Could not verify your role with the server. Check your server configuration and try again.'}
+            </p>
+            {(firebaseUser?.email || me?.user?.email) && (
+              <p className="mt-3 font-mono text-xs text-slate-500 break-all">
+                Signed in as {me?.user?.email ?? firebaseUser?.email}
+              </p>
+            )}
+            <div className="mt-6 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => void refreshMe(firebaseUser)}
+                className="min-h-[44px] md:min-h-0 rounded-md bg-[#1B365D] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#152a4a] whitespace-nowrap shrink-0"
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                className="min-h-[44px] md:min-h-0 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+              >
+                Sign out
+              </button>
+            </div>
+          </section>
+        </main>
+        <CopyrightFooter />
+      </div>
+    );
+  }
+
+  const role = userRole;
 
   if (role === 'faculty') {
     return (
@@ -847,16 +1100,22 @@ export default function App() {
 
             {isDemoAdmin ? (
               <span className="text-xs font-medium text-slate-200 whitespace-nowrap shrink-0">
-                Demo Mode
+                Demo Mode (Admin)
               </span>
             ) : (
-              <button
-                type="button"
-                onClick={() => void handleSignOut()}
-                className="min-h-[44px] md:min-h-[32px] rounded-md border border-white/25 bg-white/10 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-white/20 whitespace-nowrap shrink-0"
-              >
-                Sign out
-              </button>
+              <>
+                <span className="hidden lg:inline font-mono text-xs text-slate-200 whitespace-nowrap">
+                  {me?.user?.email}
+                  {role === 'admin' ? ' (Admin)' : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  className="min-h-[44px] md:min-h-[32px] rounded-md border border-white/25 bg-white/10 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-white/20 whitespace-nowrap shrink-0"
+                >
+                  Sign out
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -896,9 +1155,11 @@ export default function App() {
           <DashboardPage
             rows={rows}
             loading={loadingRows}
+            isAdmin={role === 'admin'}
             generatedAt={rowsGeneratedAt}
             onRefresh={() => fetchRows({ ignoreEtag: true, source: 'manual' })}
             onFilterTrackerByStatus={handleFilterTrackerByStatus}
+            onNavigate={(tab) => navigateTab(tab)}
           />
         ) : effectiveTab === 'pending' ? (
           <PendingReportPage rows={rows} />
@@ -915,7 +1176,7 @@ export default function App() {
             remoteConflicts={remoteConflicts}
             lastActionResult={lastActionResult}
             onStatusFilterChange={setStatusFilter}
-            onRefresh={() => fetchRows({ source: 'manual' })}
+            onRefresh={() => fetchRows({ ignoreEtag: true, source: 'manual' })}
             onActiveEditChange={handleActiveEditChange}
             onClearRemoteConflict={handleClearRemoteConflict}
             onPatch={handlePatchRow}

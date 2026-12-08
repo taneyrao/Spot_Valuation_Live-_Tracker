@@ -1,5 +1,13 @@
 import { useMemo } from 'react';
-import { RefreshCw } from 'lucide-react';
+import {
+  Activity,
+  FileWarning,
+  History,
+  Play,
+  RefreshCw,
+  Table2,
+  Users,
+} from 'lucide-react';
 import type { SheetRow } from '../lib/api';
 import {
   getPendingEvaluation,
@@ -10,23 +18,34 @@ import {
   toNumber,
   type RowStatusKey,
 } from '../lib/sheet';
-
 import { formatUpdatedHHMM } from '../lib/time';
+
+type DashboardQuickTab =
+  | 'tracker'
+  | 'pending'
+  | 'actions'
+  | 'users'
+  | 'audit'
+  | 'health';
 
 interface DashboardPageProps {
   rows: SheetRow[];
   loading: boolean;
+  isAdmin?: boolean;
   generatedAt?: string | null;
   onRefresh: () => Promise<void>;
   onFilterTrackerByStatus: (status: RowStatusKey) => void;
+  onNavigate?: (tab: DashboardQuickTab) => void;
 }
 
 export function DashboardPage({
   rows,
   loading,
+  isAdmin = false,
   generatedAt,
   onRefresh,
   onFilterTrackerByStatus,
+  onNavigate,
 }: DashboardPageProps) {
   const stats = useMemo(() => {
     const counts: Record<RowStatusKey, number> = {
@@ -139,7 +158,7 @@ export function DashboardPage({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-slate-900">
-            Valuation Dashboard
+            {isAdmin ? 'Admin Valuation Dashboard' : 'Valuation Dashboard'}
           </h1>
           <p className="mt-0.5 text-sm text-slate-600">
             Live allotment share, answer sheet scanning and evaluation meters,
@@ -167,6 +186,62 @@ export function DashboardPage({
           </button>
         </div>
       </div>
+
+      {isAdmin && onNavigate && (
+        <section
+          aria-label="Admin quick navigation"
+          className="mt-5 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6"
+        >
+          <button
+            type="button"
+            onClick={() => onNavigate('tracker')}
+            className="flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-800 transition-colors hover:border-[#1B365D] hover:text-[#1B365D]"
+          >
+            <Table2 className="h-4 w-4 shrink-0 text-[#1B365D]" aria-hidden="true" />
+            <span>Tracker Sheet</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('pending')}
+            className="flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-800 transition-colors hover:border-[#1B365D] hover:text-[#1B365D]"
+          >
+            <FileWarning className="h-4 w-4 shrink-0 text-[#1B365D]" aria-hidden="true" />
+            <span>Pending Report</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('actions')}
+            className="flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-800 transition-colors hover:border-[#1B365D] hover:text-[#1B365D]"
+          >
+            <Play className="h-4 w-4 shrink-0 text-[#1B365D]" aria-hidden="true" />
+            <span>Sheet Actions</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('users')}
+            className="flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-800 transition-colors hover:border-[#1B365D] hover:text-[#1B365D]"
+          >
+            <Users className="h-4 w-4 shrink-0 text-[#1B365D]" aria-hidden="true" />
+            <span>Manage Users</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('audit')}
+            className="flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-800 transition-colors hover:border-[#1B365D] hover:text-[#1B365D]"
+          >
+            <History className="h-4 w-4 shrink-0 text-[#1B365D]" aria-hidden="true" />
+            <span>Audit Log</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('health')}
+            className="flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-800 transition-colors hover:border-[#1B365D] hover:text-[#1B365D]"
+          >
+            <Activity className="h-4 w-4 shrink-0 text-[#1B365D]" aria-hidden="true" />
+            <span>System Health</span>
+          </button>
+        </section>
+      )}
 
       {/* Status Ribbon */}
       <section className="mt-6 rounded-lg border border-slate-200 bg-white p-6">

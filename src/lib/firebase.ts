@@ -101,10 +101,20 @@ export function subscribeAuthState(
 
   let active = true;
   let unsubscribe: (() => void) | null = null;
+  const currentAuth = auth;
 
-  void persistenceReady.then(() => {
-    if (!active || !auth) return;
-    unsubscribe = onAuthStateChanged(auth, callback);
+  const persistenceWithTimeout = Promise.race([
+    persistenceReady,
+    new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+  ]);
+
+  void persistenceWithTimeout.then(() => {
+    if (!active) return;
+    unsubscribe = onAuthStateChanged(
+      currentAuth,
+      callback,
+      () => callback(null),
+    );
   });
 
   return () => {

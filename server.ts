@@ -3,36 +3,13 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
-import { createApiRouter } from './src/server/routes.ts';
+import { createApiApp } from './src/server/app.ts';
 
 async function startServer(): Promise<void> {
-  const app = express();
+  const app = createApiApp();
   const httpServer = http.createServer(app);
   const port = Number(process.env.PORT) || 3000;
   const isProduction = process.env.NODE_ENV === 'production';
-
-  app.disable('x-powered-by');
-  app.use(express.json({ limit: '1mb' }));
-
-  app.get('/.well-known/assetlinks.json', (_req, res) => {
-    const raw = (process.env.ASSET_LINKS_JSON ?? '').trim();
-    if (!raw) {
-      res.status(404).type('application/json').send('[]');
-      return;
-    }
-    try {
-      JSON.parse(raw);
-      res.status(200).type('application/json').send(raw);
-    } catch {
-      res.status(500).type('application/json').json({
-        ok: false,
-        error: 'INVALID_ASSET_LINKS_JSON',
-        message: 'ASSET_LINKS_JSON environment variable is not valid JSON.',
-      });
-    }
-  });
-
-  app.use('/api', createApiRouter());
 
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
