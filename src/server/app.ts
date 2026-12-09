@@ -1,4 +1,5 @@
 import express from 'express';
+import { readEnv } from './env.ts';
 import { createApiRouter } from './routes.ts';
 
 export function createApiApp(): express.Express {
@@ -8,7 +9,7 @@ export function createApiApp(): express.Express {
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/.well-known/assetlinks.json', (_req, res) => {
-    const raw = (process.env.ASSET_LINKS_JSON ?? '').trim();
+    const raw = readEnv('ASSET_LINKS_JSON');
     if (!raw) {
       res.status(404).type('application/json').send('[]');
       return;

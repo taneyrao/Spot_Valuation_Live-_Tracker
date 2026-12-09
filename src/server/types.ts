@@ -46,6 +46,8 @@ export interface AuthenticatedUser {
   role: UserRole;
   emailVerified: boolean;
   demoMode: boolean;
+  domainOk?: boolean;
+  roleReason?: string;
 }
 
 export const FORMULA_COLUMNS = new Set<string>([

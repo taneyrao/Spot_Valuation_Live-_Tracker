@@ -28,7 +28,16 @@ export async function clearSwUserCache(): Promise<void> {
 
   try {
     if (typeof caches !== 'undefined') {
-      await caches.delete(SW_ROWS_CACHE_NAME);
+      const names = await caches.keys();
+      await Promise.all(
+        names
+          .filter(
+            (name) =>
+              name === SW_ROWS_CACHE_NAME ||
+              name.startsWith('svt-'),
+          )
+          .map((name) => caches.delete(name)),
+      );
     }
   } catch {
     // Ignore Cache API errors

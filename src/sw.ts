@@ -1,8 +1,6 @@
 import { cleanupOutdatedCaches, precacheAndRoute } from 'workbox-precaching';
 
-const ROWS_CACHE_NAME = 'svt-rows-v1';
-const SHELL_CACHE_NAME = 'svt-shell-v1';
-const ROWS_CACHE_KEY = '/api/rows';
+const SHELL_CACHE_NAME = 'svt-shell-v2';
 
 interface PrecacheEntryLike {
   url: string;
@@ -40,6 +38,15 @@ const sw = self as unknown as SWGlobal;
 cleanupOutdatedCaches();
 precacheAndRoute(self.__WB_MANIFEST ?? []);
 
+async function clearAllDynamicCaches(): Promise<void> {
+  const names = await caches.keys();
+  await Promise.all(
+    names
+      .filter((name) => name === 'svt-rows-v1' || name === SHELL_CACHE_NAME || name.startsWith('svt-'))
+      .map((name) => caches.delete(name)),
+  );
+}
+
 sw.addEventListener('install', (event) => {
   const extEvent = event as ExtendableEventLike;
   extEvent.waitUntil(
@@ -52,70 +59,25 @@ sw.addEventListener('install', (event) => {
 
 sw.addEventListener('activate', (event) => {
   const extEvent = event as ExtendableEventLike;
-  extEvent.waitUntil(sw.clients.claim());
+  extEvent.waitUntil(
+    caches
+      .delete('svt-rows-v1')
+      .catch(() => false)
+      .then(() => sw.clients.claim()),
+  );
 });
 
 sw.addEventListener('message', (event) => {
   const msgEvent = event as MessageEventLike;
   if (msgEvent.data?.type === 'CLEAR_USER_CACHE') {
-    msgEvent.waitUntil(caches.delete(ROWS_CACHE_NAME));
+    msgEvent.waitUntil(clearAllDynamicCaches());
   }
 });
-
-async function handleRowsRequest(request: Request): Promise<Response> {
-  try {
-    const networkResponse = await fetch(request);
-
-    if (networkResponse.status === 200) {
-      const bodyText = await networkResponse.clone().text();
-      const cache = await caches.open(ROWS_CACHE_NAME);
-      // Store only clean JSON body under token-free URL key (never cache Authorization tokens)
-      await cache.put(
-        new Request(ROWS_CACHE_KEY, { method: 'GET' }),
-        new Response(bodyText, {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/json',
-            'X-SW-Cached-At': new Date().toISOString(),
-          },
-        }),
-      );
-    } else if (networkResponse.status === 401 || networkResponse.status === 403) {
-      await caches.delete(ROWS_CACHE_NAME);
-    }
-
-    return networkResponse;
-  } catch {
-    const cache = await caches.open(ROWS_CACHE_NAME);
-    const cached = await cache.match(ROWS_CACHE_KEY);
-    if (cached) {
-      const bodyText = await cached.text();
-      const headers = new Headers(cached.headers);
-      headers.set('X-Offline-Cache', '1');
-      return new Response(bodyText, {
-        status: 200,
-        headers,
-      });
-    }
-
-    return new Response(
-      JSON.stringify({
-        ok: false,
-        error: 'OFFLINE_NO_CACHE',
-        message: 'You are offline and no saved sheet data is available.',
-      }),
-      {
-        status: 503,
-        headers: { 'Content-Type': 'application/json' },
-      },
-    );
-  }
-}
 
 async function handleNavigationRequest(request: Request): Promise<Response> {
   try {
     const networkResponse = await fetch(request);
-    if (networkResponse.ok) {
+    if (networkResponse.status === 200) {
       const cache = await caches.open(SHELL_CACHE_NAME);
       await cache.put('/', networkResponse.clone()).catch(() => undefined);
     }
@@ -148,12 +110,7 @@ sw.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (url.pathname === '/api/rows') {
-    fetchEvent.respondWith(handleRowsRequest(request));
-    return;
-  }
-
-  // Never cache other API or well-known routes
+  // Never intercept or cache any /api/ or /.well-known/ routes
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/.well-known/')) {
     return;
   }

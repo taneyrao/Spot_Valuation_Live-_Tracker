@@ -44,12 +44,18 @@ export interface BridgeUser {
 
 export interface MeResponse {
   ok: boolean;
+  email?: string;
+  role?: UserRole;
+  name?: string;
+  domainOk?: boolean;
+  reason?: string;
   user?: {
     email: string;
     name: string;
     role: UserRole;
     emailVerified: boolean;
     demoMode: boolean;
+    domainOk?: boolean;
   };
   allowedEditFields?: string[];
   error?: string;
@@ -58,6 +64,7 @@ export interface MeResponse {
 
 export interface HealthResponse {
   ok: boolean;
+  rows?: number;
   demoMode?: boolean;
   bridgeConfigured?: boolean;
   bridgeReachable?: boolean;

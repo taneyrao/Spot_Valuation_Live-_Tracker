@@ -19,8 +19,11 @@ import {
 } from './lib/api';
 import {
   clearSavedEmailForSignIn,
+  clearWorkspaceAccessToken,
   completeEmailLinkSignIn,
+  connectGoogleWorkspace,
   getSavedEmailForSignIn,
+  getWorkspaceAccessToken,
   isEmailLinkCallback,
   sendEmailSignInLink,
   signInWithGoogle,
@@ -41,6 +44,7 @@ import { AdminSignInPage } from './pages/AdminSignInPage';
 import { AuditPage } from './pages/AuditPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { FacultyPage } from './pages/FacultyPage';
+import { GoogleSheetsPage } from './pages/GoogleSheetsPage';
 import { HealthPage } from './pages/HealthPage';
 import { PendingReportPage } from './pages/PendingReportPage';
 import { SignInPage } from './pages/SignInPage';
@@ -64,6 +68,7 @@ function tabFromPath(pathname: string): WorkspaceTab {
       : pathname;
   if (clean === '/dashboard') return 'dashboard';
   if (clean === '/pending-report') return 'pending';
+  if (clean === '/google-sheets') return 'sheets';
   if (clean === '/actions') return 'actions';
   if (clean === '/users') return 'users';
   if (clean === '/audit') return 'audit';
@@ -77,6 +82,8 @@ function pathFromTab(tab: WorkspaceTab): string {
       return '/dashboard';
     case 'pending':
       return '/pending-report';
+    case 'sheets':
+      return '/google-sheets';
     case 'actions':
       return '/actions';
     case 'users':
@@ -107,6 +114,9 @@ export default function App() {
   );
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(false);
+  const [workspaceToken, setWorkspaceToken] = useState<string | null>(() =>
+    getWorkspaceAccessToken(),
+  );
   const [me, setMe] = useState<MeResponse | null>(null);
   const [meStatus, setMeStatus] = useState<number | null>(null);
   const [loadingMe, setLoadingMe] = useState<boolean>(true);
@@ -216,6 +226,10 @@ export default function App() {
         setRowsGeneratedAt(null);
         setRowsError(null);
         setRemoteConflicts({});
+        if (!nextUid) {
+          clearWorkspaceAccessToken();
+          setWorkspaceToken(null);
+        }
       }
       if (user?.uid) {
         const prevUid = getLastActiveUid();
@@ -225,6 +239,7 @@ export default function App() {
         setLastActiveUid(user.uid);
       }
       setFirebaseUser(user);
+      setWorkspaceToken(getWorkspaceAccessToken());
       setAuthReady(true);
     });
     return unsubscribe;
@@ -268,24 +283,29 @@ export default function App() {
     setLoadingMe(true);
     try {
       const result = await apiGet<MeResponse>('/api/me', {
-        suppressUnauthorizedHandler: !currentUser,
+        suppressUnauthorizedHandler: true,
       });
       setMeStatus(result.status);
       setMe(result.data);
-      if (result.status === 200 && result.data.ok && result.data.user) {
+      const resolvedEmail = result.data.email ?? result.data.user?.email ?? '';
+      const resolvedName = result.data.name ?? result.data.user?.name ?? '';
+      const resolvedRole = result.data.role ?? result.data.user?.role;
+      const domainOk =
+        result.data.domainOk ?? result.data.user?.domainOk ?? true;
+      if (result.status === 200 && result.data.ok && resolvedRole) {
         setSignInNotice(null);
         setUsingOfflineCache(false);
-        if (result.data.user.role === 'none') {
+        if (resolvedRole === 'none' || !domainOk) {
           void clearSwUserCache();
         } else if (currentUser?.uid) {
           saveOfflineProfile({
             uid: currentUser.uid,
-            email: result.data.user.email,
-            name: result.data.user.name,
-            role: result.data.user.role,
+            email: resolvedEmail,
+            name: resolvedName,
+            role: resolvedRole,
           });
         }
-      } else if (result.status === 403) {
+      } else if (result.status === 403 || result.status === 401) {
         void clearSwUserCache();
       }
     } catch (err) {
@@ -297,12 +317,17 @@ export default function App() {
           setMeStatus(200);
           setMe({
             ok: true,
+            email: cachedProfile.email,
+            name: cachedProfile.name,
+            role: cachedProfile.role,
+            domainOk: true,
             user: {
               email: cachedProfile.email,
               name: cachedProfile.name,
               role: cachedProfile.role,
               emailVerified: true,
               demoMode: false,
+              domainOk: true,
             },
           });
           setUsingOfflineCache(true);
@@ -352,6 +377,7 @@ export default function App() {
         const rowsUrl = useFresh ? '/api/rows?fresh=1' : '/api/rows';
         const res = await apiGet<RowsResponse>(rowsUrl, {
           ifNoneMatch: options?.ignoreEtag ? null : etagRef.current,
+          suppressUnauthorizedHandler: true,
         });
 
         if (res.status === 304) {
@@ -363,7 +389,11 @@ export default function App() {
           if (res.data.error === 'OFFLINE_NO_CACHE' || !navigator.onLine) {
             setUsingOfflineCache(true);
           }
-          setRowsError(res.data.message ?? 'Failed to load rows from server.');
+          const detail =
+            res.data.message ??
+            res.data.error ??
+            'Failed to load rows from server.';
+          setRowsError(`HTTP ${res.status}: ${detail}`);
           return;
         }
 
@@ -436,10 +466,11 @@ export default function App() {
     [showUpdateToast],
   );
 
-  const userRole = me?.ok ? me.user?.role : undefined;
-  const userEmail = me?.ok ? me.user?.email : undefined;
+  const userRole = me?.ok ? (me.role ?? me.user?.role) : undefined;
+  const userEmail = me?.ok ? (me.email ?? me.user?.email) : undefined;
+  const domainOk = me?.ok ? (me.domainOk ?? me.user?.domainOk ?? true) : false;
   const canViewRows =
-    Boolean(userRole) && userRole !== 'none' && meStatus === 200;
+    Boolean(userRole) && userRole !== 'none' && domainOk && meStatus === 200;
 
   useEffect(() => {
     if (!isAdminLoginRoute || !me?.ok || !userRole) return;
@@ -714,6 +745,18 @@ export default function App() {
   const handleGoogleSignIn = useCallback(async () => {
     setSignInNotice(null);
     await signInWithGoogle();
+    setWorkspaceToken(getWorkspaceAccessToken());
+  }, []);
+
+  const handleConnectGoogleWorkspace = useCallback(async (): Promise<string> => {
+    const { accessToken } = await connectGoogleWorkspace();
+    setWorkspaceToken(accessToken);
+    return accessToken;
+  }, []);
+
+  const handleWorkspaceTokenExpired = useCallback(() => {
+    clearWorkspaceAccessToken();
+    setWorkspaceToken(null);
   }, []);
 
   const handleSendEmailLink = useCallback(async (email: string) => {
@@ -745,6 +788,8 @@ export default function App() {
   const handleSignOut = useCallback(async () => {
     const keepAdminLogin = isAdminLoginRoute;
     setSignInNotice(null);
+    clearWorkspaceAccessToken();
+    setWorkspaceToken(null);
     setMe(null);
     setMeStatus(null);
     setRows([]);
@@ -777,7 +822,7 @@ export default function App() {
     );
   }
 
-  if (!isDemoAdmin && (!isSignedIn || meStatus === 401)) {
+  if (!isDemoAdmin && !isSignedIn) {
     if (isAdminLoginRoute) {
       return (
         <AdminSignInPage
@@ -814,11 +859,12 @@ export default function App() {
     );
   }
 
-  const isNoRole = me?.ok && me.user?.role === 'none';
+  const isNoRole = me?.ok && (userRole === 'none' || !domainOk);
   const isAuthRejected = meStatus === 403;
 
   if (isAdminLoginRoute && me?.ok && userRole && userRole !== 'admin') {
-    const signedInEmail = me.user?.email ?? firebaseUser?.email ?? '';
+    const signedInEmail =
+      me.email ?? me.user?.email ?? firebaseUser?.email ?? '';
     return (
       <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900">
         <header className="border-b border-slate-200 bg-[#1B365D] text-white">
@@ -855,27 +901,30 @@ export default function App() {
                 , which does not currently have administrator permissions on the
                 server.
               </p>
+              {me.reason && (
+                <p className="mt-2 rounded border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                  {me.reason}
+                </p>
+              )}
               <div className="mt-4 rounded-md border border-slate-200 bg-slate-50 p-4 text-xs leading-relaxed text-slate-700">
                 <p className="font-semibold text-slate-900">
                   How to grant Admin access for this email:
                 </p>
                 <ol className="mt-2 list-decimal space-y-1.5 pl-4">
                   <li>
-                    Open the AI Studio <span className="font-semibold">Secrets</span>{' '}
-                    panel and set{' '}
+                    Set the{' '}
                     <span className="font-mono font-semibold text-slate-900">
                       ADMIN_EMAILS
                     </span>{' '}
-                    to include{' '}
+                    environment variable (Vercel or Secrets) to include{' '}
                     <span className="font-mono text-slate-900">
                       {signedInEmail || 'spotvaluationcentre@stvincentngp.edu.in'}
                     </span>
                     .
                   </li>
                   <li>
-                    If using the published Shared App URL, re-publish from{' '}
-                    <span className="font-semibold">Share / Deploy</span> after
-                    saving Secrets so the live server picks up the change.
+                    Redeploy after saving environment variables so the live
+                    server picks up the change.
                   </li>
                   <li>
                     Alternatively, have an existing admin assign the{' '}
@@ -887,10 +936,15 @@ export default function App() {
               <div className="mt-6 flex flex-wrap items-center gap-3">
                 <button
                   type="button"
+                  disabled={loadingMe}
                   onClick={() => void refreshMe(firebaseUser)}
-                  className="min-h-[44px] md:min-h-0 rounded-md bg-[#1B365D] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#152a4a] whitespace-nowrap shrink-0"
+                  className="inline-flex min-h-[44px] md:min-h-0 items-center gap-1.5 rounded-md bg-[#1B365D] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#152a4a] disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
-                  Retry Verification
+                  <RefreshCw
+                    className={`h-4 w-4 ${loadingMe ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>Refresh</span>
                 </button>
                 <button
                   type="button"
@@ -899,7 +953,7 @@ export default function App() {
                 >
                   Switch Account / Sign out
                 </button>
-                {userRole !== 'none' && (
+                {userRole !== 'none' && domainOk && (
                   <button
                     type="button"
                     onClick={() => {
@@ -940,12 +994,19 @@ export default function App() {
         </header>
         <div className="flex-1">
           <AccessDeniedPage
-            email={me?.user?.email ?? firebaseUser?.email ?? undefined}
+            email={
+              me?.email ?? me?.user?.email ?? firebaseUser?.email ?? undefined
+            }
             message={
               isNoRole
-                ? 'This email is not registered for valuation duty. Contact the Spot Valuation Centre.'
+                ? 'This email is not registered for valuation duty (role: none). Contact the Spot Valuation Centre or verify ADMIN_EMAILS.'
                 : me?.message
             }
+            reason={me?.reason}
+            domainOk={me?.domainOk}
+            httpStatus={meStatus}
+            loading={loadingMe}
+            onRefresh={() => refreshMe(firebaseUser)}
             onSignOut={handleSignOut}
           />
         </div>
@@ -955,6 +1016,8 @@ export default function App() {
   }
 
   if (!me?.ok || !userRole) {
+    const signedInEmail =
+      me?.email ?? me?.user?.email ?? firebaseUser?.email ?? '';
     return (
       <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900">
         <header className="border-b border-slate-200 bg-white">
@@ -972,26 +1035,42 @@ export default function App() {
           </div>
         </header>
         <main className="mx-auto flex-1 max-w-xl px-6 py-16">
-          <section className="rounded-lg border border-red-200 bg-white p-8">
-            <h1 className="text-lg font-semibold text-slate-900">
-              Unable to Verify Account Role
-            </h1>
-            <p className="mt-2 text-sm leading-relaxed text-slate-700">
+          <section
+            role="alert"
+            className="rounded-lg border border-red-200 bg-red-50/40 p-8"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-lg font-semibold text-slate-900">
+                Unable to Verify Account Role (/api/me failed)
+              </h1>
+              {typeof meStatus === 'number' && (
+                <span className="rounded bg-red-100 px-2 py-0.5 font-mono text-xs font-semibold text-red-800">
+                  HTTP {meStatus}
+                </span>
+              )}
+            </div>
+            <p className="mt-2 text-sm leading-relaxed text-red-900">
               {me?.message ??
+                me?.error ??
                 'Could not verify your role with the server. Check your server configuration and try again.'}
             </p>
-            {(firebaseUser?.email || me?.user?.email) && (
-              <p className="mt-3 font-mono text-xs text-slate-500 break-all">
-                Signed in as {me?.user?.email ?? firebaseUser?.email}
+            {signedInEmail && (
+              <p className="mt-3 font-mono text-xs text-slate-600 break-all">
+                Signed in as {signedInEmail}
               </p>
             )}
             <div className="mt-6 flex flex-wrap items-center gap-3">
               <button
                 type="button"
+                disabled={loadingMe}
                 onClick={() => void refreshMe(firebaseUser)}
-                className="min-h-[44px] md:min-h-0 rounded-md bg-[#1B365D] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#152a4a] whitespace-nowrap shrink-0"
+                className="inline-flex min-h-[44px] md:min-h-0 items-center gap-1.5 rounded-md bg-[#1B365D] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#152a4a] disabled:opacity-50 whitespace-nowrap shrink-0"
               >
-                Retry
+                <RefreshCw
+                  className={`h-4 w-4 ${loadingMe ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>Refresh</span>
               </button>
               <button
                 type="button"
@@ -1014,8 +1093,10 @@ export default function App() {
     return (
       <>
         <FacultyPage
-          userName={me?.user?.name ?? firebaseUser?.displayName ?? ''}
-          userEmail={me?.user?.email ?? firebaseUser?.email ?? ''}
+          userName={me?.name ?? me?.user?.name ?? firebaseUser?.displayName ?? ''}
+          userEmail={
+            me?.email ?? me?.user?.email ?? firebaseUser?.email ?? ''
+          }
           rows={rows}
           loading={loadingRows}
           isOffline={isOffline}
@@ -1042,6 +1123,7 @@ export default function App() {
     { id: 'tracker', label: 'TRACKER' },
     { id: 'dashboard', label: 'DASHBOARD' },
     { id: 'pending', label: 'PENDING REPORT' },
+    { id: 'sheets', label: 'SHEETS' },
     ...(role === 'admin'
       ? [
           { id: 'actions' as const, label: 'ACTIONS' },
@@ -1123,6 +1205,36 @@ export default function App() {
 
       <OfflineBanner visible={isOffline} />
 
+      {rowsError && effectiveTab !== 'health' && (
+        <div
+          role="alert"
+          className="mx-auto mt-4 w-full max-w-[1600px] px-4 sm:px-6"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">
+            <div className="min-w-0 flex-1">
+              <p className="font-semibold">
+                Failed to load sheet data (/api/rows)
+              </p>
+              <p className="mt-0.5 text-xs text-red-800 break-words">
+                {rowsError}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={loadingRows}
+              onClick={() => void fetchRows({ ignoreEtag: true, source: 'manual' })}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-red-300 bg-white px-3 py-1.5 text-xs font-medium text-red-900 transition-colors hover:bg-red-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loadingRows ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>Refresh</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="flex-1">
         {effectiveTab === 'health' ? (
           <HealthPage
@@ -1161,6 +1273,14 @@ export default function App() {
             onFilterTrackerByStatus={handleFilterTrackerByStatus}
             onNavigate={(tab) => navigateTab(tab)}
           />
+        ) : effectiveTab === 'sheets' ? (
+          <GoogleSheetsPage
+            workspaceToken={workspaceToken}
+            trackerRows={rows}
+            isOffline={isOffline}
+            onConnectGoogle={handleConnectGoogleWorkspace}
+            onTokenExpired={handleWorkspaceTokenExpired}
+          />
         ) : effectiveTab === 'pending' ? (
           <PendingReportPage rows={rows} />
         ) : (
@@ -1169,7 +1289,7 @@ export default function App() {
             role={role}
             loading={loadingRows}
             isOffline={isOffline}
-            error={rowsError}
+            error={null}
             generatedAt={rowsGeneratedAt}
             statusFilter={statusFilter}
             runningAction={runningAction}

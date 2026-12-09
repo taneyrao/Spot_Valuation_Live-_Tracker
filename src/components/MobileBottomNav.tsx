@@ -3,6 +3,7 @@ import {
   Activity,
   BarChart3,
   ClipboardList,
+  FileSpreadsheet,
   FileWarning,
   History,
   MoreHorizontal,
@@ -17,6 +18,7 @@ export type WorkspaceTab =
   | 'tracker'
   | 'dashboard'
   | 'pending'
+  | 'sheets'
   | 'actions'
   | 'users'
   | 'audit'
@@ -36,7 +38,10 @@ export function MobileBottomNav({
   const [moreOpen, setMoreOpen] = useState<boolean>(false);
   const isAdmin = role === 'admin';
   const isMoreActive =
-    activeTab === 'users' || activeTab === 'audit' || activeTab === 'health';
+    activeTab === 'sheets' ||
+    activeTab === 'users' ||
+    activeTab === 'audit' ||
+    activeTab === 'health';
 
   const handleSelect = (tab: WorkspaceTab) => {
     setMoreOpen(false);
@@ -71,6 +76,18 @@ export function MobileBottomNav({
               </button>
             </div>
             <div className="grid grid-cols-1 gap-2">
+              <button
+                type="button"
+                onClick={() => handleSelect('sheets')}
+                className={`flex min-h-[48px] items-center gap-3 rounded-lg border px-4 text-left text-sm font-medium ${
+                  activeTab === 'sheets'
+                    ? 'border-[#1B365D] bg-[#1B365D]/5 text-[#1B365D]'
+                    : 'border-slate-200 bg-white text-slate-800'
+                }`}
+              >
+                <FileSpreadsheet className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Google Sheets</span>
+              </button>
               <button
                 type="button"
                 onClick={() => handleSelect('users')}
@@ -117,7 +134,7 @@ export function MobileBottomNav({
         className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] md:hidden print:hidden"
       >
         <div
-          className={`grid ${isAdmin ? 'grid-cols-5' : 'grid-cols-3'} items-stretch`}
+          className={`grid ${isAdmin ? 'grid-cols-5' : 'grid-cols-4'} items-stretch`}
         >
           <button
             type="button"
@@ -157,6 +174,21 @@ export function MobileBottomNav({
             <FileWarning className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>Pending</span>
           </button>
+
+          {!isAdmin && (
+            <button
+              type="button"
+              onClick={() => handleSelect('sheets')}
+              className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-medium ${
+                activeTab === 'sheets'
+                  ? 'text-[#1B365D] font-semibold'
+                  : 'text-slate-500'
+              }`}
+            >
+              <FileSpreadsheet className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Sheets</span>
+            </button>
+          )}
 
           {isAdmin && (
             <>

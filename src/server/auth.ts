@@ -8,6 +8,7 @@ import {
   fetchBridgeRows,
   fetchBridgeUsers,
 } from './bridge.ts';
+import { readEnv } from './env.ts';
 import { MANAGED_ROLE_SET } from './types.ts';
 import type { AuthenticatedUser, UserRole } from './types.ts';
 
@@ -30,7 +31,7 @@ export function getFirebaseProjectId(): string | null {
     return cachedProjectId;
   }
 
-  const envProjectId = (process.env.FIREBASE_PROJECT_ID ?? '').trim();
+  const envProjectId = readEnv('FIREBASE_PROJECT_ID');
   if (envProjectId && envProjectId !== 'remixed-project-id') {
     cachedProjectId = envProjectId;
     return envProjectId;
@@ -77,27 +78,40 @@ function getFirebaseAdminAuth() {
   return getAuth(app);
 }
 
-export function isDemoMode(): boolean {
-  return (
-    process.env.DEMO_MODE === 'true' && process.env.NODE_ENV !== 'production'
-  );
+export function isOnVercel(): boolean {
+  return Boolean(readEnv('VERCEL'));
 }
 
-function getAdminEmails(): Set<string> {
-  const raw = (process.env.ADMIN_EMAILS ?? '').trim();
+export function isProductionRuntime(): boolean {
+  return readEnv('NODE_ENV') === 'production' || isOnVercel();
+}
+
+export function getDemoModeRaw(): string | null {
+  const raw = readEnv('DEMO_MODE');
+  return raw ? raw : null;
+}
+
+export function isDemoMode(): boolean {
+  if (isProductionRuntime()) {
+    return false;
+  }
+  return readEnv('DEMO_MODE').toLowerCase() === 'true';
+}
+
+export function getAdminEmails(): Set<string> {
+  const raw = readEnv('ADMIN_EMAILS');
+  if (!raw) {
+    return new Set();
+  }
   const items = raw
     .split(/[,;\s]+/)
-    .map((e) => e.trim().replace(/^["'[\]]+|["'[\]]+$/g, '').toLowerCase())
+    .map((e) => e.trim().toLowerCase())
     .filter(Boolean);
   return new Set(items);
 }
 
 export function getAllowedEmailDomain(): string {
-  return (process.env.ALLOWED_EMAIL_DOMAIN ?? '')
-    .trim()
-    .replace(/^["']+|["']+$/g, '')
-    .toLowerCase()
-    .replace(/^@/, '');
+  return readEnv('ALLOWED_EMAIL_DOMAIN').toLowerCase().replace(/^@/, '');
 }
 
 export function splitEmails(raw: unknown): string[] {
@@ -110,10 +124,12 @@ export function splitEmails(raw: unknown): string[] {
     .filter(Boolean);
 }
 
-async function resolveUserRole(email: string): Promise<UserRole> {
+async function resolveUserRole(
+  email: string,
+): Promise<{ role: UserRole; reason?: string }> {
   const adminEmails = getAdminEmails();
   if (adminEmails.has(email)) {
-    return 'admin';
+    return { role: 'admin' };
   }
 
   const users = await fetchBridgeUsers();
@@ -121,7 +137,7 @@ async function resolveUserRole(email: string): Promise<UserRole> {
     (u) => u.email.trim().toLowerCase() === email && u.active,
   );
   if (matchedUser && MANAGED_ROLE_SET.has(matchedUser.role)) {
-    return matchedUser.role;
+    return { role: matchedUser.role };
   }
 
   const { rows } = await fetchBridgeRows();
@@ -129,10 +145,14 @@ async function resolveUserRole(email: string): Promise<UserRole> {
     splitEmails(row.email).includes(email),
   );
   if (appearsInRow) {
-    return 'faculty';
+    return { role: 'faculty' };
   }
 
-  return 'none';
+  return {
+    role: 'none',
+    reason:
+      'Signed-in email is not in ADMIN_EMAILS, active App Users, or allotted sheet rows.',
+  };
 }
 
 export async function requireAuth(
@@ -147,6 +167,7 @@ export async function requireAuth(
       role: 'admin',
       emailVerified: true,
       demoMode: true,
+      domainOk: true,
     };
     next();
     return;
@@ -195,6 +216,8 @@ export async function requireAuth(
 
   const email = (decoded.email ?? '').trim().toLowerCase();
   const emailVerified = Boolean(decoded.email_verified);
+  const displayName =
+    typeof decoded.name === 'string' && decoded.name ? decoded.name : email;
 
   if (!email || !emailVerified) {
     res.status(403).json({
@@ -208,27 +231,34 @@ export async function requireAuth(
   const adminEmails = getAdminEmails();
   const isEnvAdmin = adminEmails.has(email);
   const allowedDomain = getAllowedEmailDomain();
+  const emailDomain = email.split('@')[1] ?? '';
+  const domainOk =
+    isEnvAdmin || !allowedDomain || emailDomain === allowedDomain;
 
-  if (allowedDomain && !isEnvAdmin) {
-    const domain = email.split('@')[1] ?? '';
-    if (domain !== allowedDomain) {
-      res.status(403).json({
-        ok: false,
-        error: 'DOMAIN_NOT_ALLOWED',
-        message: 'Your email domain is not authorized for this application.',
-      });
-      return;
-    }
+  if (!domainOk) {
+    req.user = {
+      email,
+      name: displayName,
+      role: 'none',
+      emailVerified,
+      demoMode: false,
+      domainOk: false,
+      roleReason: `Email domain "${emailDomain}" does not match ALLOWED_EMAIL_DOMAIN "${allowedDomain}".`,
+    };
+    next();
+    return;
   }
 
   try {
-    const role = await resolveUserRole(email);
+    const resolved = await resolveUserRole(email);
     req.user = {
       email,
-      name: typeof decoded.name === 'string' && decoded.name ? decoded.name : email,
-      role,
+      name: displayName,
+      role: resolved.role,
       emailVerified,
       demoMode: false,
+      domainOk: true,
+      roleReason: resolved.reason,
     };
     next();
   } catch (err) {

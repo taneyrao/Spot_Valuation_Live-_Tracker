@@ -164,16 +164,20 @@ export function HealthPage({
             </div>
           )}
 
-          {!health.bridgeReachable && !health.demoMode && (
+          {(!health.bridgeReachable || (httpStatus !== null && httpStatus >= 400)) && !health.demoMode && (
             <div className="flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-900">
               <XCircle
                 className="mt-0.5 h-5 w-5 shrink-0 text-red-600"
                 aria-hidden="true"
               />
               <div>
-                <p className="font-medium">Sheet bridge is unreachable</p>
+                <p className="font-medium">
+                  Sheet bridge health check failed
+                  {httpStatus !== null && httpStatus >= 400 ? ` (HTTP ${httpStatus})` : ''}
+                </p>
                 <p className="mt-1 text-red-800">
                   {health.bridgeError ??
+                    health.message ??
                     'The server could not complete a health check against BRIDGE_URL.'}
                 </p>
               </div>

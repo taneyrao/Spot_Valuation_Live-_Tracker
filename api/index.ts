@@ -6,18 +6,22 @@ const app = createApiApp();
 
 export default function handler(req: Request, res: Response): void {
   const currentUrl = req.url ?? '/';
-  if (currentUrl.startsWith('/api/index.ts') || currentUrl.startsWith('/api?')) {
-    const parsed = new URL(currentUrl, 'http://localhost');
-    const rewrittenPath = parsed.searchParams.get('__path');
-    if (rewrittenPath !== null) {
-      parsed.searchParams.delete('__path');
-      const remainingQuery = parsed.searchParams.toString();
-      const targetPath =
-        rewrittenPath === 'well-known/assetlinks.json'
-          ? '/.well-known/assetlinks.json'
-          : `/api/${rewrittenPath.replace(/^\/+/, '')}`;
-      req.url = remainingQuery ? `${targetPath}?${remainingQuery}` : targetPath;
-    }
+  const parsed = new URL(currentUrl, 'http://localhost');
+  if (parsed.searchParams.has('__path')) {
+    const rewrittenPath = parsed.searchParams.get('__path') ?? '';
+    parsed.searchParams.delete('__path');
+    const remainingQuery = parsed.searchParams.toString();
+    const cleanPath = rewrittenPath.replace(/^\/+/, '');
+    const targetPath =
+      cleanPath === 'well-known/assetlinks.json' ||
+      cleanPath === '.well-known/assetlinks.json'
+        ? '/.well-known/assetlinks.json'
+        : cleanPath.startsWith('api/')
+          ? `/${cleanPath}`
+          : cleanPath
+            ? `/api/${cleanPath}`
+            : '/api';
+    req.url = remainingQuery ? `${targetPath}?${remainingQuery}` : targetPath;
   }
 
   app(req, res);

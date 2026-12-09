@@ -1,3 +1,4 @@
+import { readEnv } from './env.ts';
 import type {
   BridgeUser,
   ButtonActionName,
@@ -53,18 +54,18 @@ export function clearBridgeCache(): void {
 }
 
 export function isBridgeConfigured(): boolean {
-  const url = (process.env.BRIDGE_URL ?? '').trim();
-  const secret = (process.env.BRIDGE_SECRET ?? '').trim();
+  const url = readEnv('BRIDGE_URL');
+  const secret = readEnv('BRIDGE_SECRET');
   return url.length > 0 && secret.length > 0;
 }
 
 function getBridgeCredentials(): { url: string; secret: string } {
-  const url = (process.env.BRIDGE_URL ?? '').trim();
-  const secret = (process.env.BRIDGE_SECRET ?? '').trim();
+  const url = readEnv('BRIDGE_URL');
+  const secret = readEnv('BRIDGE_SECRET');
 
   if (!url || !secret) {
     throw new BridgeError(
-      'Bridge is not configured on the server. Set BRIDGE_URL and BRIDGE_SECRET in Secrets.',
+      'Bridge is not configured on the server. Set BRIDGE_URL and BRIDGE_SECRET in environment variables.',
       { statusCode: 503, code: 'BRIDGE_NOT_CONFIGURED' },
     );
   }
@@ -89,9 +90,15 @@ function getBridgeCredentials(): { url: string; secret: string } {
   return { url, secret };
 }
 
-function sanitizeErrorText(raw: string, bridgeUrl: string): string {
-  if (!bridgeUrl) return raw;
-  return raw.split(bridgeUrl).join('[BRIDGE_URL]');
+function sanitizeErrorText(raw: string, bridgeUrl: string, secret: string): string {
+  let cleaned = raw;
+  if (bridgeUrl) {
+    cleaned = cleaned.split(bridgeUrl).join('[BRIDGE_URL]');
+  }
+  if (secret) {
+    cleaned = cleaned.split(secret).join('[BRIDGE_SECRET]');
+  }
+  return cleaned;
 }
 
 async function postToBridge<T extends Record<string, unknown>>(
@@ -132,7 +139,7 @@ async function postToBridge<T extends Record<string, unknown>>(
 
     const detail =
       err instanceof Error
-        ? sanitizeErrorText(err.message, url)
+        ? sanitizeErrorText(err.message, url, secret)
         : 'Unknown network error';
     throw new BridgeError(
       `Failed to reach the sheet bridge for "${action}": ${detail}`,

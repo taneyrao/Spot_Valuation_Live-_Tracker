@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import {
   Activity,
+  FileSpreadsheet,
   FileWarning,
   History,
   Play,
@@ -23,6 +24,7 @@ import { formatUpdatedHHMM } from '../lib/time';
 type DashboardQuickTab =
   | 'tracker'
   | 'pending'
+  | 'sheets'
   | 'actions'
   | 'users'
   | 'audit'
@@ -190,7 +192,7 @@ export function DashboardPage({
       {isAdmin && onNavigate && (
         <section
           aria-label="Admin quick navigation"
-          className="mt-5 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6"
+          className="mt-5 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-7"
         >
           <button
             type="button"
@@ -207,6 +209,14 @@ export function DashboardPage({
           >
             <FileWarning className="h-4 w-4 shrink-0 text-[#1B365D]" aria-hidden="true" />
             <span>Pending Report</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('sheets')}
+            className="flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-800 transition-colors hover:border-[#1B365D] hover:text-[#1B365D]"
+          >
+            <FileSpreadsheet className="h-4 w-4 shrink-0 text-[#1B365D]" aria-hidden="true" />
+            <span>Google Sheets</span>
           </button>
           <button
             type="button"

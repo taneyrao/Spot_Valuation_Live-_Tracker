@@ -2,9 +2,13 @@ import crypto from 'node:crypto';
 import express from 'express';
 import type { Request, Response } from 'express';
 import {
+  getAdminEmails,
   getAllowedEmailDomain,
+  getDemoModeRaw,
   isAuthConfigured,
   isDemoMode,
+  isOnVercel,
+  isProductionRuntime,
   requireAdmin,
   requireAuth,
   splitEmails,
@@ -22,6 +26,7 @@ import {
   sendBridgeWaSent,
   upsertBridgeUser,
 } from './bridge.ts';
+import { readEnv } from './env.ts';
 import {
   getDemoAuditLogs,
   getDemoHealth,
@@ -100,20 +105,54 @@ function isValidPrimitive(value: unknown): boolean {
 export function createApiRouter(): express.Router {
   const router = express.Router();
 
-  // Every /api route requires a verified Firebase ID token (unless DEMO_MODE in non-production)
+  // Unauthenticated deployment/configuration health probe (never exposes secret values)
+  router.get('/ping', (_req: Request, res: Response) => {
+    const nodeEnv = readEnv('NODE_ENV') || null;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      onVercel: isOnVercel(),
+      bridgeUrlSet: readEnv('BRIDGE_URL').length > 0,
+      bridgeSecretSet: readEnv('BRIDGE_SECRET').length > 0,
+      adminEmailsCount: getAdminEmails().size,
+      demoMode: getDemoModeRaw(),
+      nodeEnv,
+    });
+  });
+
+  // Every other /api route requires a verified Firebase ID token (unless DEMO_MODE in non-production)
   router.use(requireAuth);
 
   router.get('/me', (req: Request, res: Response) => {
     const user = req.user!;
-    res.json({
+    const domainOk = user.domainOk ?? true;
+    const payload: Record<string, unknown> = {
       ok: true,
+      email: user.email,
+      role: user.role,
+      name: user.name,
+      domainOk,
       user,
       allowedEditFields: ALLOWED_EDIT_FIELDS[user.role],
-    });
+    };
+    if (!isProductionRuntime() && user.role === 'none' && user.roleReason) {
+      payload.reason = user.roleReason;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(payload);
   });
 
   router.get('/rows', async (req: Request, res: Response) => {
     const user = req.user!;
+
+    if (user.domainOk === false) {
+      res.status(403).json({
+        ok: false,
+        error: 'DOMAIN_NOT_ALLOWED',
+        message: 'Your email domain is not authorized for this application.',
+      });
+      return;
+    }
 
     if (user.role === 'none') {
       res.status(403).json({
@@ -159,6 +198,14 @@ export function createApiRouter(): express.Router {
 
   router.patch('/rows/:id', async (req: Request, res: Response) => {
     const user = req.user!;
+    if (user.domainOk === false) {
+      res.status(403).json({
+        ok: false,
+        error: 'DOMAIN_NOT_ALLOWED',
+        message: 'Your email domain is not authorized for this application.',
+      });
+      return;
+    }
     const id = String(req.params.id ?? '').trim();
 
     if (!id) {
@@ -479,6 +526,7 @@ export function createApiRouter(): express.Router {
       const demo = getDemoHealth();
       res.json({
         ok: true,
+        rows: demo.rows,
         demoMode: true,
         bridgeConfigured,
         bridgeReachable: false,
@@ -497,28 +545,34 @@ export function createApiRouter(): express.Router {
     try {
       const bridgeHealth = await fetchBridgeHealth();
       res.json({
-        ok: true,
+        ok: bridgeHealth.ok,
+        rows: bridgeHealth.rows,
+        mapped: bridgeHealth.mapped,
+        missing: bridgeHealth.missing,
+        allotmentIdColumn: bridgeHealth.allotmentIdColumn,
         demoMode: false,
         bridgeConfigured,
         bridgeReachable: true,
         bridgeError: null,
         rowsCounted: bridgeHealth.rows,
-        mapped: bridgeHealth.mapped,
-        missing: bridgeHealth.missing,
-        allotmentIdColumn: bridgeHealth.allotmentIdColumn,
         authConfigured,
         domainRestrictionConfigured,
         checkedAt,
       });
     } catch (err) {
+      const statusCode = err instanceof BridgeError ? err.statusCode : 502;
+      const errorCode = err instanceof BridgeError ? err.code : 'BRIDGE_ERROR';
       const message =
         err instanceof Error ? err.message : 'Unable to reach sheet bridge.';
-      res.json({
+      res.status(statusCode).json({
         ok: false,
+        error: errorCode,
+        message,
         demoMode: false,
         bridgeConfigured,
         bridgeReachable: false,
         bridgeError: message,
+        rows: 0,
         rowsCounted: 0,
         mapped: [],
         missing: [],
