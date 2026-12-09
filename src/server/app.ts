@@ -28,5 +28,25 @@ export function createApiApp(): express.Express {
 
   app.use('/api', createApiRouter());
 
+  app.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction,
+    ) => {
+      if (res.headersSent) {
+        return;
+      }
+      const message =
+        err instanceof Error ? err.message : 'Unexpected server error.';
+      res.status(500).json({
+        ok: false,
+        error: 'INTERNAL_SERVER_ERROR',
+        message,
+      });
+    },
+  );
+
   return app;
 }

@@ -195,7 +195,37 @@ export async function apiFetch<T>(
   const text = await response.text();
   let data: T;
   try {
-    data = JSON.parse(text) as T;
+    const parsed = JSON.parse(text) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const record = { ...(parsed as Record<string, unknown>) };
+      const errField = record.error;
+      if (errField && typeof errField === 'object' && !Array.isArray(errField)) {
+        const nested = errField as Record<string, unknown>;
+        if (typeof record.message !== 'string' && typeof nested.message === 'string') {
+          record.message = nested.message;
+        }
+        record.error =
+          typeof nested.code === 'string'
+            ? nested.code
+            : 'SERVER_ERROR';
+      }
+      if (
+        (response.status >= 400 || record.ok === false) &&
+        typeof record.message !== 'string'
+      ) {
+        record.message =
+          typeof record.error === 'string'
+            ? `HTTP ${response.status}: ${record.error}`
+            : `Server returned HTTP ${response.status}.`;
+      }
+      data = record as T;
+    } else {
+      data = {
+        ok: false,
+        error: 'INVALID_RESPONSE',
+        message: `Server returned HTTP ${response.status} with unexpected JSON.`,
+      } as T;
+    }
   } catch {
     data = {
       ok: false,

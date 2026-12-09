@@ -37,10 +37,17 @@ export function getFirebaseProjectId(): string | null {
     return envProjectId;
   }
 
-  const candidates = [
-    new URL('../../firebase-applet-config.json', import.meta.url),
-    path.resolve(process.cwd(), 'firebase-applet-config.json'),
-  ];
+  const candidates: Array<string | URL> = [];
+  try {
+    if (typeof import.meta?.url === 'string' && import.meta.url) {
+      candidates.push(
+        new URL('../../firebase-applet-config.json', import.meta.url),
+      );
+    }
+  } catch {
+    // Ignore invalid import.meta.url in non-ESM bundles
+  }
+  candidates.push(path.resolve(process.cwd(), 'firebase-applet-config.json'));
 
   for (const candidate of candidates) {
     try {

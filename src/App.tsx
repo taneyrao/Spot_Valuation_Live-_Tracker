@@ -226,7 +226,9 @@ export default function App() {
         setRowsGeneratedAt(null);
         setRowsError(null);
         setRemoteConflicts({});
-        if (!nextUid) {
+        if (nextUid) {
+          setLoadingMe(true);
+        } else {
           clearWorkspaceAccessToken();
           setWorkspaceToken(null);
         }
@@ -356,8 +358,20 @@ export default function App() {
     void refreshMe(firebaseUser);
   }, [authReady, completingEmailLink, firebaseUser, refreshMe]);
 
+  const wasOfflineForMeRef = useRef<boolean>(false);
   useEffect(() => {
-    if (isOnline && authReady && !completingEmailLink && meStatus !== 200 && firebaseUser) {
+    if (!isOnline) {
+      wasOfflineForMeRef.current = true;
+      return;
+    }
+    if (
+      wasOfflineForMeRef.current &&
+      authReady &&
+      !completingEmailLink &&
+      meStatus !== 200 &&
+      firebaseUser
+    ) {
+      wasOfflineForMeRef.current = false;
       void refreshMe(firebaseUser);
     }
   }, [isOnline, authReady, completingEmailLink, meStatus, firebaseUser, refreshMe]);
@@ -1050,9 +1064,11 @@ export default function App() {
               )}
             </div>
             <p className="mt-2 text-sm leading-relaxed text-red-900">
-              {me?.message ??
-                me?.error ??
-                'Could not verify your role with the server. Check your server configuration and try again.'}
+              {typeof me?.message === 'string' && me.message
+                ? me.message
+                : typeof me?.error === 'string' && me.error
+                  ? me.error
+                  : 'Could not verify your role with the server. Check your server configuration and try again.'}
             </p>
             {signedInEmail && (
               <p className="mt-3 font-mono text-xs text-slate-600 break-all">
